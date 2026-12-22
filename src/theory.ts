@@ -27,6 +27,15 @@ export function usesFlats(k: Key) {
 export const noteName = (pc: number, flats = false) => (flats ? FLAT : SHARP)[mod(pc)]
 export const chordName = (c: Chord, flats = false) => (c ? noteName(c.root, flats) + c.q : 'N.C.')
 export const chordLong = (c: Chord, flats = false) => (c ? `${noteName(c.root, flats)} ${LONG[c.q]}` : 'No chord')
+/** Bass note spelled to match its chord, so A major over its third reads A/C#, not A/Db. */
+export function bassName(c: Chord, pc: number, flats = false) {
+  const i = c ? mod(pc - c.root) : 0
+  if (c && c.q !== 'm' && c.q !== 'm7' && (i === 4 || i === 11) && [2, 4, 9, 11, 7].includes(c.root)) return noteName(pc)
+  if (c && i === 3 && [0, 5, 7, 10].includes(c.root)) return noteName(pc, true)
+  return noteName(pc, flats)
+}
+/** Easiest place to play a bass note: string number and fret. */
+export function bassSpot(pc: number) { const e = mod(pc - 4), a = mod(pc - 9); return a <= e ? { string: 'A', fret: a } : { string: 'low E', fret: e } }
 export const same = (a: Chord, b: Chord) => (!a || !b ? a === b : a.root === b.root && a.q === b.q)
 export const chordId = (c: Chord) => (c ? `${c.root}:${c.q}` : 'N')
 export const transpose = (c: Chord, n: number): Chord => (c ? { root: mod(c.root + n), q: c.q } : null)

@@ -1,4 +1,4 @@
-import { type Analysis, RATE } from './dsp'
+import { type Analysis, type Parts, RATE } from './dsp'
 import { runNative } from './native'
 import { OPEN, type Shape } from './theory'
 
@@ -8,7 +8,7 @@ export async function decode(b: Blob): Promise<Float32Array> {
   for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) out[i] += d[i] / buf.numberOfChannels }
   return out
 }
-export function analyzeInWorker(x: Float32Array, onStep: (p: number, s: string) => void) {
+export function analyzeInWorker(x: Float32Array, onStep: (p: number, s: string) => void, parts?: Parts) {
   return new Promise<Analysis>((ok, no) => {
     const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
     w.onmessage = ({ data }) => {
@@ -17,19 +17,15 @@ export function analyzeInWorker(x: Float32Array, onStep: (p: number, s: string) 
       if (data.done) ok(data.done); else if (data.error) no(new Error(data.error)); else onStep(data.p, data.step)
     }
     w.onerror = e => { w.terminate(); no(new Error(e.message)) }
-    w.postMessage({ audio: x, base: document.baseURI }, [x.buffer])
+    w.postMessage({ audio: x, parts, base: document.baseURI }, [x.buffer, ...(parts ? [parts.bass.buffer, parts.other.buffer, parts.guitar.buffer] : [])])
   })
 }
-/** Stereo at 44.1 kHz between two times, for the instrument separator. */
-export async function decodePart(b: Blob, from: number, to: number) {
-  const buf = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await b.arrayBuffer()), a = Math.floor(from * 44100), z = Math.min(buf.length, Math.ceil(to * 44100))
+/** The whole song in stereo at 44.1 kHz, for the instrument separator. */
+export const decodeStereo = async (b: Blob) => new OfflineAudioContext(2, 1, 44100).decodeAudioData(await b.arrayBuffer())
+export async function decodePart(b: Blob, from: number, to: number) { return cut(await decodeStereo(b), from, to) }
+export function cut(buf: AudioBuffer, from: number, to: number) {
+  const a = Math.floor(from * 44100), z = Math.min(buf.length, Math.ceil(to * 44100))
   const l = buf.getChannelData(0).slice(a, z); return { left: l, right: buf.numberOfChannels > 1 ? buf.getChannelData(1).slice(a, z) : l }
-}
-/** 44.1 kHz to 22.05 kHz with a small smoothing filter. */
-export function halfRate(x: Float32Array) {
-  const out = new Float32Array(x.length >> 1)
-  for (let i = 0; i < out.length; i++) { const k = 2 * i; out[i] = 0.5 * x[k] + 0.29 * ((x[k - 1] ?? 0) + (x[k + 1] ?? 0)) - 0.04 * ((x[k - 3] ?? 0) + (x[k + 3] ?? 0)) }
-  return out
 }
 /** Recorder output has no duration and will not seek, so recordings are kept as WAV. */
 export function toWav(x: Float32Array) {

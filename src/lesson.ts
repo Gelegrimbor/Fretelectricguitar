@@ -1,5 +1,5 @@
 import type { Song } from './store'
-import { type Chord, type Key, bestCapo, chordId, difficulty, same, simplify, transpose } from './theory'
+import { type Chord, type Key, bestCapo, chordId, difficulty, mod, same, simplify, transpose } from './theory'
 
 /** Diminished chords have a different fifth, so a power chord would clash. */
 const powered = (c: Chord): Chord => (c && c.q !== 'dim' ? { root: c.root, q: '5' } : c)
@@ -9,6 +9,19 @@ export function playing(s: Song) {
   const heard = s.analysis.chords, base = s.mode === 'easy' ? heard.map(simplify) : s.mode === 'power' ? heard.map(powered) : heard, capo = s.mode === 'easy' ? bestCapo(base) : 0
   const k = s.analysis.key, key: Key = { root: (k.root - capo + 12) % 12, minor: k.minor }
   return { capo, key, chords: base.map(c => transpose(c, -capo)) }
+}
+/** The bass note to show under a beat's chord: only when it is the chord's third or seventh, and nothing else is heard under the chord or it holds for two beats. */
+export function slash(s: Song, i: number): number | null {
+  const a = s.analysis, c = a.chords[i]; let k = i
+  // An unclear beat borrows the bass note from just before it, within the same chord.
+  while (k > 0 && a.bass?.[k] === null && same(a.chords[k - 1], c)) k--
+  const b = a.bass?.[k]; if (!c || b === null || b === undefined) return null
+  const iv = mod(b - c.root), third = c.q === 'm' || c.q === 'm7' || c.q === 'dim' ? iv === 3 : c.q === '5' || c.q.startsWith('sus') ? false : iv === 4
+  if (!third && !(iv === 10 && (c.q === '7' || c.q === 'm7')) && !(iv === 11 && c.q === 'maj7')) return null
+  const held = (k: number) => a.bass?.[k] === b && same(a.chords[k], c)
+  if (held(k - 1) || held(k + 1)) return b
+  let from = i, to = i; while (from > 0 && same(a.chords[from - 1], c)) from--; while (to < a.chords.length - 1 && same(a.chords[to + 1], c)) to++
+  return a.bass!.slice(from, to + 1).every(n => n === null || n === b) ? b : null
 }
 export type Step = { id: string; kind: 'tune' | 'chord' | 'change' | 'strum' | 'part' | 'riff' | 'song'; title: string; why: string; href: string; chord?: Chord }
 export type Stage = { title: string; steps: Step[] }

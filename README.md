@@ -17,6 +17,8 @@ A personal electric guitar teacher for Android. Give it a recording and it works
 2. **Chords**: BTC transformer, combined with the note analysis in `src/dsp.ts`.
 3. **Riffs**: HTDemucs 6-stem pulls guitar, bass and other instruments apart for one part of the song, then Basic Pitch writes down the notes and `src/tab.ts` places them on the neck.
 
+4. **Deep listen** (optional): separates the whole song, uses the bass line and quiet notes to correct the chords, and shows inversions such as G/B.
+
 On Android steps 1, 2 and the separation run natively (`ListenPlugin.java`, `Separator.java`). In a browser there is no separation, so riffs use the whole band.
 
 ## Known limits
@@ -33,6 +35,7 @@ npm ci
 npm test
 npm run dev     # in a browser
 npm run bench   # accuracy on synthetic songs
+npm run bench:deep   # normal against deep listening, on made-up songs with moving bass lines
 npm run apk     # needs the Android SDK; output in android/app/build/outputs/apk/debug
 ```
 

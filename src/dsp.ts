@@ -8,6 +8,10 @@ export type Analysis = {
   duration: number; bpm: number; key: Key; tuningCents: number
   beats: number[]; chords: Chord[]; confidence: number[]
   bars: number[] /* beat indexes where a bar starts */; sections: Section[]
+  /** Deep listen only: the bass note under each beat, or null when unclear. */
+  bass?: (number | null)[]
+  /** Beats whose chord the player corrected by hand. */
+  fixed?: number[]
   smart?: boolean // made with the listening models, not the basic fallback
 }
 
@@ -62,7 +66,7 @@ export function tuningOffset(frames: Peak[][]) {
 }
 
 /** Chosen with scripts/bench.ts, which scores settings over many random songs. */
-export const TUNE = { bassLow: 28, bassWeight: 0.12, change: 0.11, bare: 0.35, pool: 1.2, rawMix: 0.4, nnChange: 3, nnOld: 4, nnFloor: 0.01, tight: 100, prior: 115, spread: 0.7 }
+export const TUNE = { bassLow: 28, bassWeight: 0.12, change: 0.11, bare: 0.35, pool: 1.2, rawMix: 0.4, nnChange: 3, nnOld: 4, nnFloor: 0.01, bassFit: 1, bassOwn: 0.5, third: 0.6, tight: 100, prior: 115, spread: 0.7 }
 export const LOW = 28, BINS = 72 // semitone spectrum, E1 to E7
 /** 0-11 chroma, 12-23 bass chroma, 24+ semitone spectrum in linear amplitude. */
 export const WIDTH = 24 + BINS
@@ -119,11 +123,34 @@ export function scoreChords(v: Float64Array) {
   return STATES.map(s => dot(full, s.t) - s.pen + TUNE.bassWeight * bass[s.root] / top)
 }
 
+/** The clearest bass note (0-11) under each beat, from the separated bass, or null. `sure` runs 0 to 1. */
+export function bassLine(x: Float32Array, beats: number[], tune = 0): { note: number | null; sure: number }[] {
+  const level = (a: number, z: number) => { let s = 0; for (let i = a; i < z; i++) s += x[i] * x[i]; return Math.sqrt(s / Math.max(1, z - a)) }, floor = Math.max(0.002, level(0, x.length) * 0.15)
+  return beats.map((b, i) => {
+    const e = beats[i + 1] ?? x.length / RATE, a = Math.floor(b * RATE), z = Math.min(x.length, Math.floor(e * RATE)), votes = new Float64Array(12), size = 4096, step = Math.max(256, Math.floor((z - a - size) / 6))
+    let n = 0
+    // The start of the beat counts most: later notes are often on their way to the next chord.
+    for (let s = a + 400, k = 0; s + size <= Math.min(x.length, z + 1200); s += step, k++) {
+      const l = level(s, s + size); if (l < floor) continue
+      const p = detectPitch(x.subarray(s, s + size), 30), w = l * (k < 3 ? 1.5 : 1); n += w
+      if (p !== null && p - tune < 56) votes[mod(Math.round(p - tune))] += w
+    }
+    const best = votes.indexOf(Math.max(...votes)), sure = n ? votes[best] / n : 0
+    return { note: sure > 0.4 ? best : null, sure }
+  })
+}
 /** True when neither third is really there: a power chord. */
 function isBare(root: number, v: Float64Array) {
   const loud = new Float64Array(12)
   notesIn(v.subarray(24)).forEach((a, n) => { if (n + LOW >= 40) loud[mod(n + LOW - root)] += a })
   return Math.max(loud[3], loud[4]) < TUNE.bare * Math.max(loud[0], loud[7]) && loud[7] > 0.2 * loud[0]
+}
+/** Which third the separated guitar or keys clearly play over this root: major, minor or neither. */
+function thirdIn(c: NonNullable<Chord>, beats: Float64Array[]): '' | 'm' | null {
+  const spec = new Float64Array(BINS), loud = new Float64Array(12); for (const v of beats) for (let k = 0; k < BINS; k++) spec[k] += v[24 + k]
+  notesIn(spec).forEach((a, n) => { if (n + LOW >= 48) loud[mod(n + LOW - c.root)] += a })
+  const want = loud[3] > loud[4] ? 3 : 4
+  return loud[want] > TUNE.third * Math.max(...loud) && loud[want] > 1.5 * loud[7 - want] ? (want === 3 ? 'm' : '') : null
 }
 /** Choose the chord type for a known root, weighing the raw spectrum against the separated notes. */
 export function refineQuality(root: number, v: Float64Array): Quality {
@@ -265,7 +292,7 @@ export function findSections(bar: Float64Array[], bars: number[], beatCount: num
 const FOLD: Quality[] = ['m', '', 'dim', '', 'm', '', 'm7', 'm', 'maj7', '7', 'dim', 'dim', 'sus2', 'sus4']
 const MODEL_TYPES: Quality[] = ['', 'm', '7', 'maj7', 'm7', 'sus2', 'sus4', 'dim']
 /** Best chord path through the model's per-frame probabilities, one chord per beat. */
-function modelPath(m: { p: Float32Array; frames: number }, beats: number[], duration: number, old: number[][]) {
+function modelPath(m: { p: Float32Array; frames: number }, beats: number[], duration: number, old: number[][], low?: { note: number | null; sure: number }[]) {
   const S = 12 * MODEL_TYPES.length + 1, back: Int16Array[] = [], probs: Float64Array[] = []
   let prev = new Float64Array(S)
   beats.forEach((b, i) => {
@@ -279,7 +306,10 @@ function modelPath(m: { p: Float32Array; frames: number }, beats: number[], dura
     for (let s = 0; s < S; s++) {
       bk[s] = prev[s] >= jump ? s : bi
       const c = s < S - 1 ? old[i][VOCAB.findIndex(v => v[0] === MODEL_TYPES[s % MODEL_TYPES.length]) * 12 + Math.floor(s / MODEL_TYPES.length)] : 0.5
-      cur[s] = Math.max(prev[s], jump) + Math.log(q[s] + TUNE.nnFloor) + TUNE.nnOld * c
+      // The separated bass usually plays the root, and hardly ever a note outside the chord.
+      const bn = low?.[i], root = Math.floor(s / MODEL_TYPES.length)
+      const fit = !bn || bn.note === null || s === S - 1 ? 0 : bn.sure * (bn.note === root ? TUNE.bassOwn : INTERVALS[MODEL_TYPES[s % MODEL_TYPES.length]].includes(mod(bn.note - root)) ? 0 : -TUNE.bassFit)
+      cur[s] = Math.max(prev[s], jump) + Math.log(q[s] + TUNE.nnFloor) + TUNE.nnOld * c + fit
     }
     back.push(bk); prev = cur
   })
@@ -293,7 +323,15 @@ function modelPath(m: { p: Float32Array; frames: number }, beats: number[], dura
   })
 }
 
-export function analyze(x: Float32Array, progress: (p: number, step: string) => void = () => {}, model?: { p: Float32Array; frames: number }, rhythm?: BeatProbs): Analysis {
+/** Separated instruments, 22 kHz mono, the same length as the song. */
+export type Parts = { bass: Float32Array; other: Float32Array; guitar: Float32Array }
+/** Guitar and keys brought to equal loudness, so a quiet synth's notes count as much as a loud guitar's. */
+function levelled(p: Parts) {
+  const rms = (x: Float32Array) => Math.sqrt(x.reduce((t, v) => t + v * v, 0) / Math.max(1, x.length)), g = rms(p.guitar), o = rms(p.other), top = Math.max(g, o, 1e-6)
+  const w = (r: number) => (r > top * 0.1 ? 0.1 / r : 0.1 / top)
+  return p.guitar.map((v, i) => v * w(g) + p.other[i] * w(o))
+}
+export function analyze(x: Float32Array, progress: (p: number, step: string) => void = () => {}, model?: { p: Float32Array; frames: number }, rhythm?: BeatProbs, parts?: Parts): Analysis {
   progress(0.02, 'Finding the beat')
   const { beats, bpm } = trackBeats(x, rhythm)
   progress(0.3, 'Listening to the notes')
@@ -303,14 +341,15 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
   const tune = tuningOffset(frames), chroma = frames.map(f => chromaOf(f, tune))
   progress(0.82, 'Working out the chords')
   const duration = x.length / RATE, total = new Float64Array(12)
-  const perBeat = beats.map((b, i) => {
+  const gather = (from: Float64Array[]) => beats.map((b, i) => {
     const e = beats[i + 1] ?? duration, v = new Float64Array(WIDTH)
     // Skip the first instant of the beat, where the last chord still rings.
     const a = Math.ceil((b + (e - b) * 0.15) * RATE / HOP), z = Math.max(a + 1, Math.floor(e * RATE / HOP) + 1)
-    for (let f = a; f < z && f < chroma.length; f++) for (let k = 0; k < WIDTH; k++) v[k] += chroma[f][k]
-    for (let k = 0; k < 12; k++) total[k] += v[k]
+    for (let f = a; f < z && f < from.length; f++) for (let k = 0; k < WIDTH; k++) v[k] += from[f][k]
     return v
   })
+  const perBeat = gather(chroma)
+  for (const v of perBeat) for (let k = 0; k < 12; k++) total[k] += v[k]
   const rough = findKey(total)
   // Viterbi: best chord path, where each change must be worth it. Changes that fit the key are cheaper.
   const scale = rough.minor ? [0, 2, 3, 5, 7, 8, 10, 11] : [0, 2, 4, 5, 7, 9, 11]
@@ -348,9 +387,16 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
     const t = size(g.v), c = { root: g.root, q: refineQuality(g.root, g.v.map((x, k) => x / t + TUNE.pool * pooled[g.root][k])) }
     for (let i = g.a; i < g.z; i++) chords[i] = c
   }
+  const low = parts && bassLine(parts.bass, beats, tune)
+  // Notes above the bass, for judging major, minor or power chord.
+  const upper = parts && (() => {
+    const y = levelled(parts), padY = new Float32Array(y.length + N), out: Float64Array[] = []; padY.set(y, pad)
+    for (let s = 0; s < y.length; s += HOP) out.push(chromaOf(peaksOf(padY, s, fft, win), tune))
+    return gather(out)
+  })()
   let sure: number[] | null = null
   if (model) {
-    const best = modelPath(model, beats, duration, obs); sure = best.map(b => b.sure)
+    const best = modelPath(model, beats, duration, obs, low); sure = best.map(b => b.sure)
     for (let a = 0; a < beats.length;) {
       let z = a + 1; const c = best[a].chord
       while (z < beats.length && same(best[z].chord, c)) z++
@@ -358,7 +404,8 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
       if (c && (c.q === '' || c.q === 'm')) {
         // The model never learned power chords, so check for a missing third ourselves.
         const v = new Float64Array(WIDTH); for (let i = a; i < z; i++) for (let k = 0; k < WIDTH; k++) v[k] += perBeat[i][k]
-        const t = size(v); if (isBare(c.root, v.map((y, k) => y / t + TUNE.pool * pooled[c.root][k]))) use = { root: c.root, q: '5' }
+        const t = size(v), third = low && low.slice(a, z).some(l => l.note !== null && [3, 4].includes(mod(l.note - c.root)))
+        if (!third && isBare(c.root, v.map((y, k) => y / t + TUNE.pool * pooled[c.root][k]))) { const q = upper ? thirdIn(c, upper.slice(a, z)) : null; use = { root: c.root, q: q ?? '5' } }
       }
       for (let i = a; i < z; i++) chords[i] = silent[i] ? null : use
       a = z
@@ -393,7 +440,7 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
     return v
   })
   progress(0.96, 'Splitting it into sections')
-  return { duration, bpm, key, tuningCents: Math.round(tune * 100), beats, chords, confidence, bars, sections: findSections(barSound, bars, beats.length) }
+  return { duration, bpm, key, tuningCents: Math.round(tune * 100), beats, chords, confidence, bars, ...(low && { bass: low.map(l => l.note) }), sections: findSections(barSound, bars, beats.length) }
 }
 
 /** How well a live strum matches a target chord, and which of its strings seem quiet. */
@@ -409,11 +456,11 @@ export function checkStrum(x: Float32Array, target: Chord, midis: (number | null
 }
 
 /** Single-note pitch (normalised autocorrelation) for the tuner, as a fractional MIDI number. */
-export function detectPitch(x: Float32Array): number | null {
+export function detectPitch(x: Float32Array, lowest = 55): number | null {
   const n = Math.min(x.length, 4096), half = n >> 1
   let e = 0; for (let i = 0; i < n; i++) e += x[i] * x[i]
   if (Math.sqrt(e / n) < 0.004) return null
-  const lo = Math.floor(RATE / 700), hi = Math.min(half - 1, Math.ceil(RATE / 55)), d = new Float64Array(hi + 2)
+  const lo = Math.floor(RATE / 700), hi = Math.min(half - 1, Math.ceil(RATE / lowest)), d = new Float64Array(hi + 2)
   for (let l = lo - 1; l <= hi + 1; l++) { let a = 0, m = 0; for (let i = 0; i < half; i++) { a += x[i] * x[i + l]; m += x[i] * x[i] + x[i + l] * x[i + l] } d[l] = 2 * a / (m || 1) }
   let top = 0; for (let l = lo; l <= hi; l++) if (d[l] > d[l - 1] && d[l] >= d[l + 1]) top = Math.max(top, d[l])
   if (top < 0.8) return null

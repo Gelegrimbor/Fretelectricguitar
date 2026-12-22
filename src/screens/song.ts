@@ -1,5 +1,6 @@
 import { chordBox, esc } from '../draw'
 import { chordStats, coreChords, plan, playing } from '../lesson'
+import { isPhone } from '../native'
 import { type Mode, type Song, saveSong } from '../store'
 import { type Chord, chordId, chordLong, noteName, shapes, usesFlats } from '../theory'
 import { $, choices, clock, namer, note, onChoice, page } from '../ui'
@@ -31,6 +32,7 @@ function lessons(s: Song) {
   const a = s.analysis, stages = plan(s, namer(s)), all = stages.flatMap(x => x.steps), next = all.find(x => !s.done.includes(x.id))
   const heard = a.confidence.filter((_, i) => a.chords[i]), sure = heard.reduce((x, y) => x + y, 0) / Math.max(1, heard.length)
   return `${a.smart ? '' : note('Better listening is available.', 'Tap Edit, then Listen again, to redo this song with it.', 'warn')}
+  ${isPhone && a.smart && !a.bass ? `<a class="item card deep" href="#/song/${s.id}/deep"><div class="grow"><b>Deep listen</b><span>Better chords and bass notes. Takes a few minutes, once.</span></div><span aria-hidden="true">›</span></a>` : ''}
   ${s.clip ? note('This is a 30-second preview.', 'Add the full file to learn the whole song.', 'warn') : ''}
   ${sure < 0.6 ? note('This one was hard to hear.', 'Expect some wrong chords. You can correct them with Fix chord while playing along.', 'warn') : ''}
   ${next ? '' : note('You finished every step.', 'Now play it for someone.', 'good')}

@@ -1,6 +1,7 @@
 import '@fontsource-variable/bricolage-grotesque'
 import './style.css'
 import { output } from './audio'
+import { deepPage } from './screens/deep'
 import { add, editSong, home } from './screens/library'
 import { playPage } from './screens/play'
 import { changePage, chordPage, strumPage, tunerPage } from './screens/practice'
@@ -19,6 +20,7 @@ async function route() {
     if (!s) return go('#/')
     switch (view) {
       case 'edit': return editSong(s)
+      case 'deep': return deepPage(s)
       case 'tune': return tunerPage(s)
       case 'chord': return chordPage(s, a)
       case 'change': return changePage(s, a, b)

@@ -1,10 +1,11 @@
-import { decode, decodePart, halfRate, toWav } from '../audio'
+import { decode, decodePart, toWav } from '../audio'
 import { TAB_PX, tabSvg } from '../draw'
 import { RATE } from '../dsp'
 import { isPhone, separate, stopSeparating } from '../native'
 import { player, speedField, wirePlayer } from '../player'
+import { halfRate } from '../resample'
 import { transcribe } from '../riff'
-import { type Instrument, type Riff, type Song, getRiff, saveRiff } from '../store'
+import { type Instrument, type Riff, type Song, getRiff, getStems, saveRiff } from '../store'
 import { type Note, guessTuning, toTab, TUNINGS } from '../tab'
 import { $, app, busy, choices, clock, field, finish, lessonFoot, message, note, onChoice, onLeave, page, setBusy, stepLabel, visit } from '../ui'
 
@@ -29,7 +30,13 @@ export async function riffPage(s: Song, part: string, win: string) {
     let warn = ''; const r: Riff = { id, notes: {}, audio: {}, level: {} }
     try {
       wait('Opening the audio')
-      if (isPhone) try {
+      const whole = await getStems(s.id); if (my !== visit) return
+      if (whole) {
+        const mix = await mono(s.audio, from, to), g = await mono(whole.guitar, from, to)
+        for (const k of ['guitar', 'other', 'bass'] as const) { const y = k === 'guitar' ? g : await mono(whole[k], from, to); r.level[k] = rms(y); r.audio[k] = toWav(y) }
+        if (my !== visit) return
+        r.audio.without = toWav(mix.map((v, k) => v - (g[k] ?? 0)))
+      } else if (isPhone) try {
         const { left, right } = await decodePart(s.audio, from, to); if (my !== visit) return
         setBusy(0, 'Pulling the guitar out of the band')
         const st = await separate(left, right, p => { if (my === visit) setBusy(p, 'Pulling the guitar out of the band') }); if (my !== visit) return

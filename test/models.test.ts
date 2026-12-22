@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { run } from '../scripts/node-run'
-import { analyze, findBars } from '../src/dsp'
+import { analyze, bassLine, findBars } from '../src/dsp'
 import { beatProbs, chordProbs } from '../src/neural'
-import { type Chord, type Quality, same } from '../src/theory'
+import { slash } from '../src/lesson'
+import type { Song } from '../src/store'
+import { type Chord, type Quality, bassName, bassSpot, chordName, same } from '../src/theory'
 import { render } from './synth'
 
 describe('bars', () => {
@@ -23,4 +25,18 @@ describe('listening models', () => {
     expect(root / truth.length).toBeGreaterThanOrEqual(0.95); expect(ok / truth.length).toBeGreaterThanOrEqual(0.75)
     expect(Math.min(...[0.5, 1, 2].map(m => Math.abs(r.bpm * m / o.bpm - 1)))).toBeLessThan(0.01)
   }, 60000)
+})
+describe('deep listening', () => {
+  const pr: [number, Quality, number][] = [[2, 'm', 2], [10, '', 10], [7, '', 11], [9, '', 1]], per = 4, o = { bpm: 100, drums: true, bass: true, distort: true, melody: true }
+  const song = Array.from({ length: 5 }, () => pr.flatMap(c => Array(per).fill(c) as typeof pr)).flat(), chords = song.map(([root, q]): Chord => ({ root, q })), bassNotes = song.map(b => b[2])
+  it('hears a climbing bass and names the chords over it', async () => {
+    const x = render(chords, { ...o, bassNotes }), part = (only: 'bass' | 'other' | 'guitar') => render(chords, { ...o, bassNotes, only })
+    const a = analyze(x, undefined, await chordProbs(x, run), await beatProbs(x, run), { bass: part('bass'), other: part('other'), guitar: part('guitar') })
+    let bass = 0, root = 0; const seen = new Set<string>()
+    song.forEach(([r, , b], i) => { const t = 0.1 + (i + 0.5) * 0.6; let k = a.beats.findIndex(y => y > t); k = Math.max(0, (k < 0 ? a.beats.length : k) - 1); if (a.bass![k] === b) bass++; if (a.chords[k]?.root === r) root++
+      const sl = slash({ analysis: a } as Song, k); if (sl !== null) seen.add(chordName(a.chords[k]) + '/' + bassName(a.chords[k], sl, true)) })
+    expect(bass / song.length).toBeGreaterThan(0.9); expect(root / song.length).toBeGreaterThan(0.85); expect([...seen].sort()).toEqual(['A/C#', 'G/B'])
+  }, 60000)
+  it('ignores a silent bass', () => expect(bassLine(new Float32Array(22050 * 3), [0, 1, 2]).every(b => b.note === null)).toBe(true))
+  it('puts bass notes in easy places', () => { expect([10, 11, 1, 2].map(p => bassSpot(p).fret)).toEqual([1, 2, 4, 5]); expect(bassSpot(7)).toEqual({ string: 'low E', fret: 3 }) })
 })

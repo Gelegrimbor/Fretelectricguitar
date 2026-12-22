@@ -1,7 +1,7 @@
 {
   "name": "fretwise",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,8 @@
     "bench": "rolldown scripts/bench.ts --platform node --external onnxruntime-node -o node_modules/.bench.mjs && node node_modules/.bench.mjs",
     "apk": "npm run build && node node_modules/@capacitor/cli/bin/capacitor sync android && cd android && ./gradlew assembleDebug",
     "web": "node scripts/copy-model.mjs web && tsc --noEmit && vite build --mode web --outDir dist-web",
-    "bench:real": "rolldown scripts/bench-real.ts --platform node --external onnxruntime-node -o node_modules/.gs.mjs && node node_modules/.gs.mjs"
+    "bench:real": "rolldown scripts/bench-real.ts --platform node --external onnxruntime-node -o node_modules/.gs.mjs && node node_modules/.gs.mjs",
+    "bench:deep": "rolldown scripts/make-deep.ts --platform node -o node_modules/.mk.mjs && node node_modules/.mk.mjs node_modules/.deep && rolldown scripts/bench-deep.ts --platform node --external onnxruntime-node -o node_modules/.bd.mjs && node node_modules/.bd.mjs $(ls -d node_modules/.deep/* | paste -sd,) 'mix{}' 'deep{}'"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",

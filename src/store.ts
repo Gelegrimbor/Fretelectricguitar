@@ -30,6 +30,10 @@ export async function removeSong(id: string) { await dropRiffs(id); await run('r
 export type Instrument = 'guitar' | 'other' | 'bass' | 'mix'
 /** One worked-out part. Times inside `notes` count from the start of the part. */
 export type Riff = { id: string; notes: Partial<Record<Instrument, Note[]>>; audio: Partial<Record<'guitar' | 'other' | 'bass' | 'without', Blob>>; level: Partial<Record<Instrument, number>> }
+/** The whole song split into instruments by Deep listen, 22 kHz mono. Kept so riffs need no second separation. */
+export type Stems = { id: string; bass: Blob; other: Blob; guitar: Blob }
+export const getStems = (song: string) => run<Stems | undefined>('readonly', s => s.get(`${song}/stems`), 'riffs')
+export const saveStems = (s: Stems) => run('readwrite', x => x.put(s), 'riffs')
 export const getRiff = (id: string) => run<Riff | undefined>('readonly', s => s.get(id), 'riffs')
 export const saveRiff = (r: Riff) => run('readwrite', s => s.put(r), 'riffs')
 export const dropRiffs = (song: string) => run('readwrite', s => s.delete(IDBKeyRange.bound(`${song}/`, `${song}/\uffff`)), 'riffs')

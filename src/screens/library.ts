@@ -1,5 +1,6 @@
 import { analyzeInWorker, decode, recordMic, toWav } from '../audio'
 import { esc } from '../draw'
+import { isPhone } from '../native'
 import { type Hit, fetchAudio, searchSongs } from '../search'
 import { type Song, allSongs, dropRiffs, removeSong, saveSong } from '../store'
 import { nameFromFile } from '../theory'
@@ -70,7 +71,7 @@ export const listenAgain = (s: Song) => importSong(s.audio, { title: s.title, ar
 
 export function editSong(s: Song) {
   page({ title: 'Song details', sub: s.title, back: `#/song/${s.id}`, body: `<form id="f">${field('Song name', `<input id="t" aria-label="Song name" value="${esc(s.title)}" required>`)}${field('Artist', `<input id="a" aria-label="Artist" value="${esc(s.artist)}">`)}</form>
-  <h2>More</h2><button class="wide" id="again">Listen again</button><p class="small" style="margin:4px 0 16px">Works the song out from scratch. Chord fixes and part progress are replaced.</p><button class="wide" id="del">Delete this song</button>`, foot: '<button class="main grow" form="f">Save</button>' })
+  <h2>More</h2>${isPhone ? `<a class="btn wide" href="#/song/${s.id}/deep">Deep listen</a><p class="small" style="margin:4px 0 16px">Splits the band apart for better chords, bass notes and quicker riffs. Takes a few minutes.</p>` : ''}<button class="wide" id="again">Listen again</button><p class="small" style="margin:4px 0 16px">Works the song out from scratch. Chord fixes and part progress are replaced.</p><button class="wide" id="del">Delete this song</button>`, foot: '<button class="main grow" form="f">Save</button>' })
   $<HTMLFormElement>('#f').onsubmit = async e => { e.preventDefault(); s.title = $<HTMLInputElement>('#t').value.trim() || s.title; s.artist = $<HTMLInputElement>('#a').value.trim(); await saveSong(s); location.replace(`#/song/${s.id}`) }
   const twice = (id: string, ask: string, f: () => void) => { let sure = false; $(id).onclick = () => { if (sure) return f(); sure = true; $(id).textContent = ask } }
   twice('#again', 'Tap again to start over', () => void listenAgain(s))
