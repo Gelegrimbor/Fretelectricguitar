@@ -9,9 +9,9 @@ const [dir, ...args] = process.argv.slice(2), read = (p: string) => { const b = 
 const base = { ...TUNE }, set = []
 for (const m of JSON.parse(fs.readFileSync(dir + '/meta.json', 'utf8'))) { const x = read(`${dir}/${m.track_id}.f32`); set.push({ m, x, p: await chordProbs(x, run), b: await beatProbs(x, run) }) }
 for (const a of ['old', ...(args.length ? args : ['{}'])]) {
-  Object.assign(TUNE, base, a === 'old' ? {} : JSON.parse(a)); let n = 0, root = 0, fam = 0, five = 0, bf = 0
+  Object.assign(TUNE, base, a === 'old' ? {} : JSON.parse(a.replace(/^deep/, ''))); let n = 0, root = 0, fam = 0, five = 0, bf = 0
   for (const { m, x, p, b } of set) {
-    const r = analyze(x, undefined, a === 'old' ? undefined : p, a === 'old' ? undefined : b)
+    const r = analyze(x, undefined, a === 'old' ? undefined : p, a === 'old' ? undefined : b, a.startsWith('deep') ? { bass: new Float32Array(x.length), other: new Float32Array(x.length), guitar: x } : undefined)
     bf += r.beats.filter(b => m.beats_s.some((t: number) => Math.abs(t - b) < 0.07)).length * 2 / (r.beats.length + m.beats_s.length) / set.length
     for (let t = 0; t < r.duration; t += 0.05) {
       const g = m.chords.find((c: { onset_s: number; offset_s: number }) => c.onset_s <= t && t < c.offset_s); if (!g) continue

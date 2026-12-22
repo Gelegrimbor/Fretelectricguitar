@@ -1,7 +1,8 @@
 import { analyzeInWorker, cut, decode, decodeStereo, toWav } from '../audio'
 import { isPhone, separate, stopSeparating } from '../native'
 import { halfRate } from '../resample'
-import { type Song, dropRiffs, saveSong, saveStems } from '../store'
+import type { Parts } from '../dsp'
+import { type Song, dropRiffs, getStems, saveSong, saveStems } from '../store'
 import { $, busy, clock, go, message, note, onLeave, page, setBusy, visit } from '../ui'
 
 /** Seconds handed to the separator at once, and how much extra it hears on each side so joins are clean. */
@@ -21,18 +22,25 @@ export function deepPage(s: Song) {
     let lock: { release(): Promise<void> } | undefined; running = true
     try {
       lock = await (navigator as unknown as { wakeLock?: { request(k: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock?.request('screen').catch(() => undefined)
-      const mix = await decode(s.audio), song = await decodeStereo(s.audio); if (my !== visit) return
-      const parts = { bass: new Float32Array(mix.length), other: new Float32Array(mix.length), guitar: new Float32Array(mix.length) }, count = Math.max(1, Math.ceil((song.duration - 3) / WINDOW)), t0 = Date.now()
-      for (let k = 0; k < count; k++) {
-        const from = k * WINDOW, a = Math.max(0, from - EDGE), last = k === count - 1, z = last ? song.duration : Math.min(song.duration, from + WINDOW + EDGE), { left, right } = cut(song, a, z)
-        const step = (p: number) => { if (my !== visit) return; const d = (k + p) / count; setBusy(d * 0.9, `Splitting the band, ${clock(from + p * (z - from))} of ${clock(song.duration)}`); if (d > 0.04) $('#eta').textContent = about((Date.now() - t0) / 1000 * (1 / d - 1) + 15) }
-        // Memory freed by the last piece can take a moment to come back, so give it a second chance.
-        const st = await separate(left, right, step).catch(async e => { if (my !== visit || (e as { code?: string }).code !== 'MEMORY') throw e; await new Promise(r => setTimeout(r, 4000)); return separate(left, right, step) })
-        if (my !== visit) return
-        const at = Math.round(from * RATE), skip = Math.round((from - a) * RATE), len = last ? mix.length - at : Math.round(WINDOW * RATE)
-        for (const n of ['bass', 'other', 'guitar'] as const) parts[n].set(halfRate(st[n]).subarray(skip, skip + len), at)
+      const mix = await decode(s.audio); let saved = await getStems(s.id), parts: Parts; if (my !== visit) return
+      if (saved) {
+        // Already split once: only the chords need working out again.
+        parts = { bass: await decode(saved.bass), other: await decode(saved.other), guitar: await decode(saved.guitar) }
+      } else {
+        const song = await decodeStereo(s.audio); if (my !== visit) return
+        parts = { bass: new Float32Array(mix.length), other: new Float32Array(mix.length), guitar: new Float32Array(mix.length) }
+        const count = Math.max(1, Math.ceil((song.duration - 3) / WINDOW)), t0 = Date.now()
+        for (let k = 0; k < count; k++) {
+          const from = k * WINDOW, a = Math.max(0, from - EDGE), last = k === count - 1, z = last ? song.duration : Math.min(song.duration, from + WINDOW + EDGE), { left, right } = cut(song, a, z)
+          const step = (p: number) => { if (my !== visit) return; const d = (k + p) / count; setBusy(d * 0.9, `Splitting the band, ${clock(from + p * (z - from))} of ${clock(song.duration)}`); if (d > 0.04) $('#eta').textContent = about((Date.now() - t0) / 1000 * (1 / d - 1) + 15) }
+          // Memory freed by the last piece can take a moment to come back, so give it a second chance.
+          const st = await separate(left, right, step).catch(async e => { if (my !== visit || (e as { code?: string }).code !== 'MEMORY') throw e; await new Promise(r => setTimeout(r, 4000)); return separate(left, right, step) })
+          if (my !== visit) return
+          const at = Math.round(from * RATE), skip = Math.round((from - a) * RATE), len = last ? mix.length - at : Math.round(WINDOW * RATE)
+          for (const n of ['bass', 'other', 'guitar'] as const) parts[n].set(halfRate(st[n]).subarray(skip, skip + len), at)
+        }
+        $('#eta').textContent = ''; saved = { id: `${s.id}/stems`, bass: toWav(parts.bass), other: toWav(parts.other), guitar: toWav(parts.guitar) }
       }
-      $('#eta').textContent = ''; const saved = { id: `${s.id}/stems`, bass: toWav(parts.bass), other: toWav(parts.other), guitar: toWav(parts.guitar) }
       const was = s.analysis, now = await analyzeInWorker(mix, (p, t) => { if (my === visit) setBusy(0.9 + p * 0.1, t) }, parts); if (my !== visit) return
       // Same recording, same beats: put hand-made corrections back.
       if (was.fixed && was.beats.length === now.beats.length) { now.fixed = was.fixed; for (const i of was.fixed) { now.chords[i] = was.chords[i]; now.confidence[i] = 1 } }

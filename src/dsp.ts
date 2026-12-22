@@ -12,6 +12,8 @@ export type Analysis = {
   bass?: (number | null)[]
   /** Beats whose chord the player corrected by hand. */
   fixed?: number[]
+  /** Version of Deep listen that made this. */
+  deep?: number
   smart?: boolean // made with the listening models, not the basic fallback
 }
 
@@ -66,7 +68,7 @@ export function tuningOffset(frames: Peak[][]) {
 }
 
 /** Chosen with scripts/bench.ts, which scores settings over many random songs. */
-export const TUNE = { bassLow: 28, bassWeight: 0.12, change: 0.11, bare: 0.35, pool: 1.2, rawMix: 0.4, nnChange: 3, nnOld: 4, nnFloor: 0.01, bassFit: 1, bassOwn: 0.5, third: 0.6, tight: 100, prior: 115, spread: 0.7 }
+export const TUNE = { bassLow: 28, bassWeight: 0.12, change: 0.11, bare: 0.35, pool: 1.2, rawMix: 0.4, nnChange: 3, nnOld: 4, nnFloor: 0.01, bassFit: 1, third: 0.4, thirdOver: 5, faint: 0.2, tight: 100, prior: 115, spread: 0.7 }
 export const LOW = 28, BINS = 72 // semitone spectrum, E1 to E7
 /** 0-11 chroma, 12-23 bass chroma, 24+ semitone spectrum in linear amplitude. */
 export const WIDTH = 24 + BINS
@@ -145,12 +147,12 @@ function isBare(root: number, v: Float64Array) {
   notesIn(v.subarray(24)).forEach((a, n) => { if (n + LOW >= 40) loud[mod(n + LOW - root)] += a })
   return Math.max(loud[3], loud[4]) < TUNE.bare * Math.max(loud[0], loud[7]) && loud[7] > 0.2 * loud[0]
 }
-/** Which third the separated guitar or keys clearly play over this root: major, minor or neither. */
-function thirdIn(c: NonNullable<Chord>, beats: Float64Array[]): '' | 'm' | null {
+/** Which third one separated instrument clearly plays over this root: major, minor or neither. */
+function thirdIn(root: number, beats: Float64Array[], enough = TUNE.third): { q: '' | 'm'; level: number } | null {
   const spec = new Float64Array(BINS), loud = new Float64Array(12); for (const v of beats) for (let k = 0; k < BINS; k++) spec[k] += v[24 + k]
-  notesIn(spec).forEach((a, n) => { if (n + LOW >= 48) loud[mod(n + LOW - c.root)] += a })
-  const want = loud[3] > loud[4] ? 3 : 4
-  return loud[want] > TUNE.third * Math.max(...loud) && loud[want] > 1.5 * loud[7 - want] ? (want === 3 ? 'm' : '') : null
+  notesIn(spec).forEach((a, n) => { if (n + LOW >= 48) loud[mod(n + LOW - root)] += a })
+  const want = loud[3] > loud[4] ? 3 : 4, level = loud[want] / (Math.max(...loud) || 1)
+  return level > enough && loud[want] > TUNE.thirdOver * loud[7 - want] ? { q: want === 3 ? 'm' : '', level } : null
 }
 /** Choose the chord type for a known root, weighing the raw spectrum against the separated notes. */
 export function refineQuality(root: number, v: Float64Array): Quality {
@@ -190,6 +192,8 @@ export function onsetEnvelope(x: Float32Array) {
   return { env: out.map(e => e / sd), fps: RATE / hop, delay: n / 2 / RATE }
 }
 
+/** Raise when Deep listen gets better, so songs done earlier are offered a quick update. */
+export const DEEP = 2
 export type BeatProbs = { beat: Float32Array; down: Float32Array }
 export function trackBeats(x: Float32Array, model?: BeatProbs) {
   const own = model ? null : onsetEnvelope(x), env = model ? Float64Array.from(model.beat, v => v * 6) : own!.env, fps = model ? 50 : own!.fps, delay = own?.delay ?? 0, n = env.length
@@ -306,9 +310,9 @@ function modelPath(m: { p: Float32Array; frames: number }, beats: number[], dura
     for (let s = 0; s < S; s++) {
       bk[s] = prev[s] >= jump ? s : bi
       const c = s < S - 1 ? old[i][VOCAB.findIndex(v => v[0] === MODEL_TYPES[s % MODEL_TYPES.length]) * 12 + Math.floor(s / MODEL_TYPES.length)] : 0.5
-      // The separated bass usually plays the root, and hardly ever a note outside the chord.
+      // The separated bass hardly ever plays a note outside the chord. It is often not the root, so that earns no bonus.
       const bn = low?.[i], root = Math.floor(s / MODEL_TYPES.length)
-      const fit = !bn || bn.note === null || s === S - 1 ? 0 : bn.sure * (bn.note === root ? TUNE.bassOwn : INTERVALS[MODEL_TYPES[s % MODEL_TYPES.length]].includes(mod(bn.note - root)) ? 0 : -TUNE.bassFit)
+      const fit = !bn || bn.note === null || s === S - 1 || INTERVALS[MODEL_TYPES[s % MODEL_TYPES.length]].includes(mod(bn.note - root)) ? 0 : -bn.sure * TUNE.bassFit
       cur[s] = Math.max(prev[s], jump) + Math.log(q[s] + TUNE.nnFloor) + TUNE.nnOld * c + fit
     }
     back.push(bk); prev = cur
@@ -325,12 +329,6 @@ function modelPath(m: { p: Float32Array; frames: number }, beats: number[], dura
 
 /** Separated instruments, 22 kHz mono, the same length as the song. */
 export type Parts = { bass: Float32Array; other: Float32Array; guitar: Float32Array }
-/** Guitar and keys brought to equal loudness, so a quiet synth's notes count as much as a loud guitar's. */
-function levelled(p: Parts) {
-  const rms = (x: Float32Array) => Math.sqrt(x.reduce((t, v) => t + v * v, 0) / Math.max(1, x.length)), g = rms(p.guitar), o = rms(p.other), top = Math.max(g, o, 1e-6)
-  const w = (r: number) => (r > top * 0.1 ? 0.1 / r : 0.1 / top)
-  return p.guitar.map((v, i) => v * w(g) + p.other[i] * w(o))
-}
 export function analyze(x: Float32Array, progress: (p: number, step: string) => void = () => {}, model?: { p: Float32Array; frames: number }, rhythm?: BeatProbs, parts?: Parts): Analysis {
   progress(0.02, 'Finding the beat')
   const { beats, bpm } = trackBeats(x, rhythm)
@@ -388,14 +386,20 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
     for (let i = g.a; i < g.z; i++) chords[i] = c
   }
   const low = parts && bassLine(parts.bass, beats, tune)
-  // Notes above the bass, for judging major, minor or power chord.
-  const upper = parts && (() => {
-    const y = levelled(parts), padY = new Float32Array(y.length + N), out: Float64Array[] = []; padY.set(y, pad)
+  // Each instrument is judged alone: a loud ringing guitar note would otherwise bury a quiet synth's minor third.
+  const upper = parts && [parts.guitar, parts.other].map(y => {
+    const padY = new Float32Array(y.length + N), out: Float64Array[] = []; padY.set(y, pad)
     for (let s = 0; s < y.length; s += HOP) out.push(chromaOf(peaksOf(padY, s, fft, win), tune))
     return gather(out)
-  })()
+  })
+  const clear = new Map<number, Set<string>>() // thirds heard clearly somewhere in the song, by root
+  const played = (root: number, a: number, z: number, enough = TUNE.third) => {
+    const found = (upper ?? []).map(u => thirdIn(root, u.slice(a, z), enough)).filter(t => t !== null).sort((x, y) => y.level - x.level)
+    return found.find(t => scale.includes(mod(root + (t.q ? 3 : 4) - rough.root)))?.q ?? null
+  }
   let sure: number[] | null = null
   if (model) {
+    const bareRuns: { root: number; a: number; z: number }[] = []
     const best = modelPath(model, beats, duration, obs, low); sure = best.map(b => b.sure)
     for (let a = 0; a < beats.length;) {
       let z = a + 1; const c = best[a].chord
@@ -405,11 +409,18 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
         // The model never learned power chords, so check for a missing third ourselves.
         const v = new Float64Array(WIDTH); for (let i = a; i < z; i++) for (let k = 0; k < WIDTH; k++) v[k] += perBeat[i][k]
         const t = size(v), third = low && low.slice(a, z).some(l => l.note !== null && [3, 4].includes(mod(l.note - c.root)))
-        if (!third && isBare(c.root, v.map((y, k) => y / t + TUNE.pool * pooled[c.root][k]))) { const q = upper ? thirdIn(c, upper.slice(a, z)) : null; use = { root: c.root, q: q ?? '5' } }
+        if (!third && isBare(c.root, v.map((y, k) => y / t + TUNE.pool * pooled[c.root][k]))) {
+          const q = played(c.root, a, z); use = { root: c.root, q: q ?? '5' }
+          if (q !== null) clear.set(c.root, (clear.get(c.root) ?? new Set()).add(q)); else bareRuns.push({ root: c.root, a, z })
+        }
       }
+      // A suspended chord has no third, so a clear one means a ringing note was mistaken for the suspension.
+      if (c?.q.startsWith('sus')) use = { root: c.root, q: played(c.root, a, z) ?? c.q }
       for (let i = a; i < z; i++) chords[i] = silent[i] ? null : use
       a = z
     }
+    // A faint third counts when the song plays the same chord with that third, and only that one, clearly elsewhere.
+    for (const { root, a, z } of bareRuns) { const known = clear.get(root), q = known?.size === 1 ? played(root, a, z, TUNE.faint) : null; if (q !== null && known!.has(q)) for (let i = a; i < z; i++) if (chords[i]) chords[i] = { root, q } }
   }
   const rest = { maj: new Array<number>(12).fill(0), min: new Array<number>(12).fill(0) }
   for (const c of chords) if (c) {
@@ -440,7 +451,7 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
     return v
   })
   progress(0.96, 'Splitting it into sections')
-  return { duration, bpm, key, tuningCents: Math.round(tune * 100), beats, chords, confidence, bars, ...(low && { bass: low.map(l => l.note) }), sections: findSections(barSound, bars, beats.length) }
+  return { duration, bpm, key, tuningCents: Math.round(tune * 100), beats, chords, confidence, bars, ...(low && { bass: low.map(l => l.note), deep: DEEP }), sections: findSections(barSound, bars, beats.length) }
 }
 
 /** How well a live strum matches a target chord, and which of its strings seem quiet. */

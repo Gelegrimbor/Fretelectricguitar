@@ -2,6 +2,8 @@
 
 A personal electric guitar teacher for Android. Give it a recording and it works out the chords and riffs, then teaches the song step by step. Analysis runs on the phone. Songs are never uploaded.
 
+**[Download for Android](https://github.com/Gelegrimbor/Fretelectricguitar/releases/latest/download/Fretwise.apk)**
+
 ## What it does
 
 - **Adds a song** from an audio file, by listening through the microphone, or from an official 30-second preview found by name.
@@ -39,7 +41,7 @@ npm run bench:deep   # normal against deep listening, on made-up songs with movi
 npm run apk     # needs the Android SDK; output in android/app/build/outputs/apk/debug
 ```
 
-Every push to `main` also builds an APK: Actions tab, latest run, `fretwise-apk`.
+Every push to `main` tests, builds and publishes the APK at the download link above. Raise the version in `package.json` and `android/app/build.gradle` for a new release.
 
 ## Open source used
 
