@@ -1,0 +1,331 @@
+/** Audio to chords. Pure functions, no DOM, so it runs in a worker and in tests. */
+import { type Chord, type Key, type Quality, INTERVALS, mod, same } from './theory'
+
+export const RATE = 22050
+export type Section = { label: string; start: number; end: number } // beat indexes, end exclusive
+export type Analysis = {
+  duration: number; bpm: number; key: Key; tuningCents: number
+  beats: number[]; chords: Chord[]; confidence: number[]
+  barOffset: number; sections: Section[]
+}
+
+export class FFT {
+  private cos: Float64Array; private sin: Float64Array; private rev: Uint32Array
+  constructor(readonly n: number) {
+    this.cos = new Float64Array(n / 2); this.sin = new Float64Array(n / 2); this.rev = new Uint32Array(n)
+    for (let i = 0; i < n / 2; i++) { this.cos[i] = Math.cos(2 * Math.PI * i / n); this.sin[i] = Math.sin(2 * Math.PI * i / n) }
+    const bits = Math.log2(n)
+    for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); this.rev[i] = r }
+  }
+  /** In-place transform; re/im must be length n. */
+  run(re: Float64Array, im: Float64Array) {
+    const n = this.n
+    for (let i = 0; i < n; i++) { const j = this.rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t } }
+    for (let size = 2; size <= n; size *= 2) {
+      const h = size / 2, step = n / size
+      for (let i = 0; i < n; i += size) for (let j = 0, k = 0; j < h; j++, k += step) {
+        const a = i + j, b = a + h, c = this.cos[k], s = this.sin[k]
+        const tr = re[b] * c + im[b] * s, ti = im[b] * c - re[b] * s
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti
+      }
+    }
+  }
+}
+const hann = (n: number) => Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / n))
+
+type Peak = { midi: number; amp: number }
+const N = 8192, HOP = 2048
+/** Spectral peaks between ~38 Hz and 2 kHz. Peaks, not raw bins, so drums mostly fall away. */
+export function peaksOf(x: Float32Array, start: number, fft: FFT, win: Float64Array): Peak[] {
+  const n = fft.n, re = new Float64Array(n), im = new Float64Array(n)
+  for (let i = 0; i < n; i++) re[i] = (x[start + i] ?? 0) * win[i]
+  fft.run(re, im)
+  const lo = Math.floor(38 * n / RATE), hi = Math.ceil(2000 * n / RATE), mag = new Float64Array(hi + 2)
+  let max = 0
+  for (let i = lo - 1; i <= hi + 1; i++) { mag[i] = Math.hypot(re[i], im[i]); if (mag[i] > max) max = mag[i] }
+  const out: Peak[] = []
+  if (max < 1e-3) return out
+  for (let i = lo; i <= hi; i++) if (mag[i] > max * 0.015 && mag[i] > mag[i - 1] && mag[i] >= mag[i + 1]) {
+    const a = Math.log(mag[i - 1] + 1e-9), b = Math.log(mag[i]), c = Math.log(mag[i + 1] + 1e-9)
+    const d = 0.5 * (a - c) / (a - 2 * b + c || 1)
+    out.push({ midi: 69 + 12 * Math.log2((i + d) * RATE / n / 440), amp: Math.sqrt(mag[i] / max) })
+  }
+  return out
+}
+
+export function tuningOffset(frames: Peak[][]) {
+  let s = 0, c = 0
+  for (const f of frames) for (const p of f) if (p.midi > 50) { const a = 2 * Math.PI * p.midi; s += p.amp * Math.sin(a); c += p.amp * Math.cos(a) }
+  return Math.atan2(s, c) / (2 * Math.PI) // semitones, -0.5..0.5
+}
+
+export const LOW = 28, BINS = 72 // semitone spectrum, E1 to E7
+/** 0-11 chroma, 12-23 bass chroma, 24+ semitone spectrum in linear amplitude. */
+export const WIDTH = 24 + BINS
+export function chromaOf(peaks: Peak[], tune: number) {
+  const v = new Float64Array(WIDTH)
+  for (const p of peaks) {
+    const m = p.midi - tune, near = Math.round(m), g = Math.exp(-(((m - near) / 0.25) ** 2)), w = p.amp * g
+    if (near >= 45) v[mod(near)] += w * (near > 84 ? 0.5 : 1)
+    if (near <= 55) v[12 + mod(near)] += w
+    if (near >= LOW && near < LOW + BINS) v[24 + near - LOW] += p.amp * w
+  }
+  return v
+}
+
+/** Note dictionary: each note is a fundamental plus overtones that fade by a constant factor. */
+const NOTES = 56, DECAY = 0.9
+const DICT = Array.from({ length: NOTES }, (_, n) => {
+  const col = new Float64Array(BINS)
+  for (let h = 1; h <= 12; h++) { const b = Math.round(n + 12 * Math.log2(h)); if (b < BINS) col[b] += DECAY ** (h - 1) }
+  return col
+})
+const GRAM = DICT.map(a => DICT.map(b => a.reduce((t, x, i) => t + x * b[i], 0)))
+/** Non-negative least squares: which notes, overtones included, best explain this spectrum? */
+export function notesIn(spec: ArrayLike<number>) {
+  const y = DICT.map(c => c.reduce((t, x, i) => t + x * spec[i], 0)), max = Math.max(...y) || 1
+  const x = y.map(v => v / max)
+  for (let it = 0; it < 150; it++) for (let n = 0; n < NOTES; n++) {
+    let r = y[n] / max; const g = GRAM[n]
+    for (let k = 0; k < NOTES; k++) if (k !== n) r -= g[k] * x[k]
+    x[n] = Math.max(0, r / g[n])
+  }
+  return x // index 0 = midi LOW
+}
+function unit(v: ArrayLike<number>) {
+  let s = 0; for (let i = 0; i < v.length; i++) s += v[i] * v[i]
+  s = Math.sqrt(s) || 1
+  return Float64Array.from(v, x => x / s)
+}
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s }
+
+/** Detector vocabulary with a penalty: rarer chord types must fit clearly better to win. */
+const VOCAB: [Quality, number][] = [['', 0], ['m', 0], ['5', 0.035], ['7', 0.04], ['m7', 0.04], ['maj7', 0.04], ['sus4', 0.045], ['sus2', 0.045], ['dim', 0.05]]
+/** Each chord tone also brings its overtones (octave, fifth, major third). */
+function template(root: number, q: Quality) {
+  const v = new Float64Array(12)
+  for (const i of INTERVALS[q]) { const r = root + i; v[mod(r)] += 1; v[mod(r + 7)] += 0.3; v[mod(r + 4)] += 0.15 }
+  return unit(v)
+}
+export const STATES = VOCAB.flatMap(([q, pen]) => Array.from({ length: 12 }, (_, root) => ({ chord: { root, q } as Chord, pen, t: template(root, q), root })))
+
+/** Fit of a chroma vector against every chord state. */
+export function scoreChords(v: Float64Array) {
+  const full = unit(v.subarray(0, 12)), bass = v.subarray(12, 24), top = Math.max(...bass) || 1
+  return STATES.map(s => dot(full, s.t) - s.pen + 0.12 * bass[s.root] / top)
+}
+
+/** Choose the chord type for a known root, weighing the raw spectrum against the separated notes. */
+export function refineQuality(root: number, v: Float64Array): Quality {
+  const raw = unit(v.subarray(0, 12)), pc = new Float64Array(12), loud = new Float64Array(12)
+  notesIn(v.subarray(24)).forEach((a, n) => { if (n + LOW >= 40) { const i = mod(n + LOW - root); pc[i] += Math.sqrt(a); loud[i] += a } })
+  const clean = unit(pc)
+  const bare = Math.max(loud[3], loud[4]) < 0.35 * Math.max(loud[0], loud[7]) && loud[7] > 0.2 * loud[0]
+  let best = -9, q: Quality = ''
+  for (const s of STATES) if (s.root === root) {
+    const type = s.chord!.q
+    if (bare ? !['5', 'sus2', 'sus4'].includes(type) : type === '5') continue
+    const t = new Float64Array(12); INTERVALS[type].forEach((i, k) => (t[i] = [1, 0.8, 0.8, 0.6][k]))
+    const score = 0.4 * dot(raw, s.t) + 0.6 * dot(clean, unit(t)) - (type.startsWith('sus') ? 0.07 : s.pen)
+    if (score > best) { best = score; q = type }
+  }
+  return q
+}
+
+export function onsetEnvelope(x: Float32Array) {
+  const n = 1024, hop = 256, fft = new FFT(n), win = hann(n), frames = Math.max(1, Math.floor((x.length - n) / hop) + 1)
+  const env = new Float64Array(frames), re = new Float64Array(n), im = new Float64Array(n), bands = 32
+  let prev = new Float64Array(bands)
+  for (let f = 0; f < frames; f++) {
+    for (let i = 0; i < n; i++) { re[i] = x[f * hop + i] * win[i]; im[i] = 0 }
+    fft.run(re, im)
+    const cur = new Float64Array(bands)
+    for (let i = 1; i < n / 2; i++) cur[Math.min(bands - 1, Math.floor(bands * Math.log2(1 + i) / 9))] += re[i] * re[i] + im[i] * im[i]
+    let flux = 0
+    for (let b = 0; b < bands; b++) { cur[b] = Math.log(1 + 100 * cur[b]); if (f) flux += Math.max(0, cur[b] - prev[b]) }
+    env[f] = flux; prev = cur
+  }
+  // Remove the slow trend so quiet and loud passages count alike.
+  const w = 43, out = new Float64Array(frames), sum = new Float64Array(frames + 1)
+  for (let i = 0; i < frames; i++) sum[i + 1] = sum[i] + env[i]
+  for (let i = 0; i < frames; i++) { const a = Math.max(0, i - w), b = Math.min(frames, i + w + 1); out[i] = Math.max(0, env[i] - (sum[b] - sum[a]) / (b - a)) }
+  const sd = Math.sqrt(out.reduce((t, e) => t + e * e, 0) / frames) || 1
+  return { env: out.map(e => e / sd), fps: RATE / hop, delay: n / 2 / RATE }
+}
+
+export function trackBeats(x: Float32Array) {
+  const { env, fps, delay } = onsetEnvelope(x), n = env.length
+  const ac = (lag: number) => { let s = 0; for (let i = lag; i < n; i++) s += env[i] * env[i - lag]; return s / Math.max(1, n - lag) }
+  const lo = Math.floor(fps * 60 / 210), hi = Math.ceil(fps * 60 / 50), cache = new Map<number, number>()
+  const at = (l: number) => { l = Math.round(l); if (l >= n) return 0; if (!cache.has(l)) cache.set(l, ac(l)); return cache.get(l)! }
+  let period = fps / 2, best = -1
+  for (let l = lo; l <= hi; l += 0.25) {
+    const bpm = 60 * fps / l, prior = Math.exp(-0.5 * (Math.log2(bpm / 115) / 0.7) ** 2)
+    const s = (at(l) + 0.5 * at(2 * l) + 0.5 * at(4 * l)) * prior
+    if (s > best) { best = s; period = l }
+  }
+  const score = new Float64Array(n), from = new Int32Array(n).fill(-1)
+  for (let i = 0; i < n; i++) {
+    let b = 0, bj = -1
+    for (let j = Math.max(0, Math.round(i - 2 * period)); j <= i - period / 2; j++) {
+      const s = score[j] - 100 * Math.log((i - j) / period) ** 2 / 10
+      if (s > b) { b = s; bj = j }
+    }
+    score[i] = env[i] + b; from[i] = bj
+  }
+  let i = n - 1
+  for (let j = Math.max(0, n - Math.ceil(period)); j < n; j++) if (score[j] > score[i]) i = j
+  const beats: number[] = []
+  for (; i >= 0; i = from[i]) beats.push(i / fps + delay)
+  beats.reverse()
+  const dur = x.length / RATE, p = period / fps
+  if (!beats.length) beats.push(0)
+  while (beats[0] > p * 0.75) beats.unshift(beats[0] - p) // cover a quiet intro
+  while (beats[beats.length - 1] + p < dur - p / 2) beats.push(beats[beats.length - 1] + p)
+  const gaps = beats.slice(1).map((b, k) => b - beats[k]).sort((a, b) => a - b)
+  return { beats, bpm: gaps.length ? 60 / gaps[gaps.length >> 1] : 60 / p }
+}
+
+const MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+const MIN = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+export function findKey(chroma: ArrayLike<number>): Key {
+  const centre = (v: ArrayLike<number>) => { const a = Array.from(v), m = a.reduce((x, y) => x + y) / 12; return unit(a.map(x => x - m)) }
+  const c = centre(chroma)
+  let best = -2, key: Key = { root: 0, minor: false }
+  for (let r = 0; r < 12; r++) for (const minor of [false, true]) {
+    const p = centre(Array.from({ length: 12 }, (_, i) => (minor ? MIN : MAJ)[mod(i - r)])), s = dot(c, p)
+    if (s > best) { best = s; key = { root: r, minor } }
+  }
+  return key
+}
+
+/** Group bars into blocks, then give blocks that sound alike the same letter. */
+export function findSections(bar: Float64Array[], barOffset: number, beatCount: number): Section[] {
+  const n = bar.length
+  if (n < 8) return [{ label: 'A', start: 0, end: beatCount }]
+  const v = bar.map(unit), size = 4, cuts = [0]
+  const nov = v.map((_, i) => {
+    if (i < 2 || i > n - 2) return 0
+    let within = 0, cross = 0, a = 0, b = 0
+    for (let p = Math.max(0, i - size); p < Math.min(n, i + size); p++) for (let q = Math.max(0, i - size); q < Math.min(n, i + size); q++) {
+      if ((p < i) === (q < i)) { within += dot(v[p], v[q]); a++ } else { cross += dot(v[p], v[q]); b++ }
+    }
+    return within / a - cross / b
+  })
+  const mean = nov.reduce((a, b) => a + b) / n
+  for (let i = 4; i <= n - 4; i++) {
+    const near = nov.slice(Math.max(0, i - 3), i + 4)
+    if (nov[i] > mean * 1.25 && nov[i] === Math.max(...near) && i - cuts[cuts.length - 1] >= 4) cuts.push(i)
+  }
+  // Nobody learns 30 bars at once: split long stretches into 8-bar pieces.
+  const fine = cuts.flatMap((c, k) => { const e = cuts[k + 1] ?? n, o = []; for (let i = c; i < e; i += 8) if (i === c || e - i >= 4) o.push(i); return o })
+  const protos: Float64Array[][] = []
+  return fine.map((c, k) => {
+    const e = fine[k + 1] ?? n, seg = v.slice(c, e)
+    const alike = protos.map(p => { const m = Math.min(p.length, seg.length); let s = 0; for (let i = 0; i < m; i++) s += dot(p[i], seg[i]); return s / m })
+    let id = alike.indexOf(Math.max(...alike, -1))
+    if (id < 0 || alike[id] < 0.9) { id = protos.length; protos.push(seg) }
+    return { label: String.fromCharCode(65 + (id % 26)), start: k ? barOffset + c * 4 : 0, end: fine[k + 1] ? barOffset + e * 4 : beatCount }
+  })
+}
+
+export function analyze(x: Float32Array, progress: (p: number, step: string) => void = () => {}): Analysis {
+  progress(0.02, 'Finding the beat')
+  const { beats, bpm } = trackBeats(x)
+  progress(0.3, 'Listening to the notes')
+  const fft = new FFT(N), win = hann(N), frames: Peak[][] = [], pad = N / 2
+  const padded = new Float32Array(x.length + N); padded.set(x, pad)
+  for (let s = 0; s < x.length; s += HOP) { frames.push(peaksOf(padded, s, fft, win)); if (frames.length % 100 === 0) progress(0.3 + 0.5 * s / x.length, 'Listening to the notes') }
+  const tune = tuningOffset(frames), chroma = frames.map(f => chromaOf(f, tune))
+  progress(0.82, 'Working out the chords')
+  const duration = x.length / RATE, total = new Float64Array(12)
+  const perBeat = beats.map((b, i) => {
+    const e = beats[i + 1] ?? duration, v = new Float64Array(WIDTH)
+    // Skip the first instant of the beat, where the last chord still rings.
+    const a = Math.ceil((b + (e - b) * 0.15) * RATE / HOP), z = Math.max(a + 1, Math.floor(e * RATE / HOP) + 1)
+    for (let f = a; f < z && f < chroma.length; f++) for (let k = 0; k < WIDTH; k++) v[k] += chroma[f][k]
+    for (let k = 0; k < 12; k++) total[k] += v[k]
+    return v
+  })
+  const key = findKey(total)
+  // Viterbi: best chord path, where each change must be worth it. Changes that fit the key are cheaper.
+  const scale = key.minor ? [0, 2, 3, 5, 7, 8, 10, 11] : [0, 2, 4, 5, 7, 9, 11]
+  const bonus = STATES.map(s => INTERVALS[s.chord!.q].every(i => scale.includes(mod(s.root + i - key.root))) ? 0.03 : 0)
+  const S = STATES.length, CHANGE = 0.11, back: Int16Array[] = [], silent = perBeat.map(v => Math.max(...v) < 1e-6)
+  const obs = perBeat.map(v => scoreChords(v))
+  let prev = new Float64Array(S)
+  obs.forEach(o => {
+    let bi = 0; for (let s = 1; s < S; s++) if (prev[s] > prev[bi]) bi = s
+    const cur = new Float64Array(S), b = new Int16Array(S)
+    for (let s = 0; s < S; s++) { const jump = prev[bi] - CHANGE; b[s] = prev[s] >= jump ? s : bi; cur[s] = Math.max(prev[s], jump) + o[s] + bonus[s] }
+    back.push(b); prev = cur
+  })
+  let s = prev.indexOf(Math.max(...prev))
+  const path = new Array<number>(beats.length)
+  for (let i = beats.length - 1; i >= 0; i--) { path[i] = s; s = back[i][s] }
+  const chords: Chord[] = new Array(beats.length).fill(null)
+  // The path fixes roots and change points. The type is then judged once per whole chord,
+  // helped by the other times the song visits the same root.
+  const segs: { a: number; z: number; root: number; v: Float64Array }[] = []
+  const pool = Array.from({ length: 12 }, () => new Float64Array(WIDTH))
+  for (let a = 0; a < beats.length;) {
+    let z = a + 1
+    while (z < beats.length && path[z] === path[a] && silent[z] === silent[a]) z++
+    if (!silent[a]) {
+      const v = new Float64Array(WIDTH), root = STATES[path[a]].root
+      for (let i = a; i < z; i++) for (let k = 0; k < WIDTH; k++) { v[k] += perBeat[i][k]; pool[root][k] += perBeat[i][k] }
+      segs.push({ a, z, root, v })
+    }
+    a = z
+  }
+  const size = (v: Float64Array) => v.reduce((t, x) => t + x, 0) || 1
+  const pooled = pool.map(v => { const t = size(v); return v.map(x => x / t) })
+  for (const g of segs) {
+    const t = size(g.v), c = { root: g.root, q: refineQuality(g.root, g.v.map((x, k) => x / t + 0.7 * pooled[g.root][k])) }
+    for (let i = g.a; i < g.z; i++) chords[i] = c
+  }
+  const confidence = path.map((p, i) => {
+    if (silent[i]) return 1
+    // Margin over the best chord with a different root: that is the mistake that would sound wrong.
+    let rival = 0; obs[i].forEach((o, k) => { if (STATES[k].root !== STATES[p].root && o > rival) rival = o })
+    return Math.max(0, Math.min(1, 0.5 + (obs[i][p] - rival) * 3))
+  })
+  const votes = [0, 0, 0, 0]
+  chords.forEach((c, i) => { if (i && !same(c, chords[i - 1])) votes[i % 4]++ })
+  const barOffset = votes.indexOf(Math.max(...votes)), bars: Float64Array[] = []
+  for (let b = barOffset; b < beats.length; b += 4) {
+    const v = new Float64Array(48)
+    for (let k = 0; k < 4 && b + k < beats.length; k++) for (let j = 0; j < 12; j++) { v[(k >> 1) * 24 + j] += perBeat[b + k][j]; v[(k >> 1) * 24 + 12 + j] += perBeat[b + k][12 + j] }
+    bars.push(v)
+  }
+  progress(0.96, 'Splitting it into sections')
+  return { duration, bpm, key, tuningCents: Math.round(tune * 100), beats, chords, confidence, barOffset, sections: findSections(bars, barOffset, beats.length) }
+}
+
+/** How well a live strum matches a target chord, and which of its strings seem quiet. */
+export function checkStrum(x: Float32Array, target: Chord, midis: (number | null)[]) {
+  const peaks = peaksOf(x, 0, new FFT(N), hann(N))
+  let rms = 0; for (const s of x) rms += s * s
+  rms = Math.sqrt(rms / x.length)
+  if (!target || rms < 0.004 || peaks.length < 2) return null
+  const v = chromaOf(peaks, 0), scores = scoreChords(v), top = Math.max(...scores), root = STATES[scores.indexOf(top)].root
+  const c = unit(v.subarray(0, 12)), fit = dot(c, template(target.root, target.q))
+  const amps = midis.map(m => (m === null ? null : Math.max(0, ...peaks.filter(p => Math.abs(p.midi - m) < 0.45).map(p => p.amp))))
+  return { fit, rootOk: root === target.root, heard: root, sure: top > 0.97, quiet: amps.flatMap((a, i) => (a !== null && a < 0.12 ? [i] : [])) }
+}
+
+/** Single-note pitch (normalised autocorrelation) for the tuner, as a fractional MIDI number. */
+export function detectPitch(x: Float32Array): number | null {
+  const n = Math.min(x.length, 4096), half = n >> 1
+  let e = 0; for (let i = 0; i < n; i++) e += x[i] * x[i]
+  if (Math.sqrt(e / n) < 0.004) return null
+  const lo = Math.floor(RATE / 700), hi = Math.min(half - 1, Math.ceil(RATE / 55)), d = new Float64Array(hi + 2)
+  for (let l = lo - 1; l <= hi + 1; l++) { let a = 0, m = 0; for (let i = 0; i < half; i++) { a += x[i] * x[i + l]; m += x[i] * x[i] + x[i + l] * x[i + l] } d[l] = 2 * a / (m || 1) }
+  let top = 0; for (let l = lo; l <= hi; l++) if (d[l] > d[l - 1] && d[l] >= d[l + 1]) top = Math.max(top, d[l])
+  if (top < 0.8) return null
+  for (let l = lo; l <= hi; l++) if (d[l] > d[l - 1] && d[l] >= d[l + 1] && d[l] > 0.9 * top) {
+    const s = 0.5 * (d[l - 1] - d[l + 1]) / (d[l - 1] - 2 * d[l] + d[l + 1] || 1)
+    return 69 + 12 * Math.log2(RATE / (l + s) / 440)
+  }
+  return null
+}

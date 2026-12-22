@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Fretwise</string>
+    <string name="title_activity_main">Fretwise</string>
+    <string name="package_name">my.fretwise.app</string>
+    <string name="custom_url_scheme">my.fretwise.app</string>
+</resources>
