@@ -13,7 +13,7 @@ A personal electric guitar teacher for Android. Give it a recording and it works
 
 ## Known limits
 
-- Tests use synthetic audio. There, chord roots are right and major, minor and power chords mostly right. The exact type of 7th chord is right less than half the time. Real recordings will be harder.
+- `npm run bench` scores the detector on 36 random synthetic songs: root right about 99% of the time, major/minor/power about 94%, exact type about 77% (7th chords about 50%). Real recordings are harder. Dense prog tracks tend to collapse into one long chord.
 - Bars assume 4/4.
 - Riff tabs hear the whole band, so dense mixes add wrong notes.
 - Search by name gives a 30-second preview, not the full song.

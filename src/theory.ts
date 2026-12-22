@@ -90,3 +90,10 @@ export function bestCapo(chords: Chord[]) {
   for (let k = 1; k <= 5; k++) if (cost(k) + k * 0.05 + 0.15 < cost(best) + (best ? best * 0.05 + 0.15 : 0)) best = k
   return best
 }
+
+/** "12_Some_Artist_-_Song_Name.mp3" to artist and title. */
+export function nameFromFile(file: string) {
+  const clean = file.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/^[0-9a-f]{8}-(?=\D)/i, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+  const [a, ...rest] = clean.split(' - ')
+  return rest.length ? { artist: a.replace(/^\d{1,3}[. ]+(?=\D)/, '').trim(), title: rest.join(' - ').trim() } : { artist: '', title: clean }
+}

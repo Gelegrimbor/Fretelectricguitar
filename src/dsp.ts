@@ -59,6 +59,8 @@ export function tuningOffset(frames: Peak[][]) {
   return Math.atan2(s, c) / (2 * Math.PI) // semitones, -0.5..0.5
 }
 
+/** Chosen with scripts/bench.ts, which scores settings over many random songs. */
+export const TUNE = { bassLow: 28, bassWeight: 0.12, change: 0.11, bare: 0.35, pool: 1.2, rawMix: 0.4 }
 export const LOW = 28, BINS = 72 // semitone spectrum, E1 to E7
 /** 0-11 chroma, 12-23 bass chroma, 24+ semitone spectrum in linear amplitude. */
 export const WIDTH = 24 + BINS
@@ -67,7 +69,7 @@ export function chromaOf(peaks: Peak[], tune: number) {
   for (const p of peaks) {
     const m = p.midi - tune, near = Math.round(m), g = Math.exp(-(((m - near) / 0.25) ** 2)), w = p.amp * g
     if (near >= 45) v[mod(near)] += w * (near > 84 ? 0.5 : 1)
-    if (near <= 55) v[12 + mod(near)] += w
+    if (near >= TUNE.bassLow && near <= 55) v[12 + mod(near)] += w
     if (near >= LOW && near < LOW + BINS) v[24 + near - LOW] += p.amp * w
   }
   return v
@@ -112,7 +114,7 @@ export const STATES = VOCAB.flatMap(([q, pen]) => Array.from({ length: 12 }, (_,
 /** Fit of a chroma vector against every chord state. */
 export function scoreChords(v: Float64Array) {
   const full = unit(v.subarray(0, 12)), bass = v.subarray(12, 24), top = Math.max(...bass) || 1
-  return STATES.map(s => dot(full, s.t) - s.pen + 0.12 * bass[s.root] / top)
+  return STATES.map(s => dot(full, s.t) - s.pen + TUNE.bassWeight * bass[s.root] / top)
 }
 
 /** Choose the chord type for a known root, weighing the raw spectrum against the separated notes. */
@@ -120,13 +122,13 @@ export function refineQuality(root: number, v: Float64Array): Quality {
   const raw = unit(v.subarray(0, 12)), pc = new Float64Array(12), loud = new Float64Array(12)
   notesIn(v.subarray(24)).forEach((a, n) => { if (n + LOW >= 40) { const i = mod(n + LOW - root); pc[i] += Math.sqrt(a); loud[i] += a } })
   const clean = unit(pc)
-  const bare = Math.max(loud[3], loud[4]) < 0.35 * Math.max(loud[0], loud[7]) && loud[7] > 0.2 * loud[0]
+  const bare = Math.max(loud[3], loud[4]) < TUNE.bare * Math.max(loud[0], loud[7]) && loud[7] > 0.2 * loud[0]
   let best = -9, q: Quality = ''
   for (const s of STATES) if (s.root === root) {
     const type = s.chord!.q
     if (bare ? !['5', 'sus2', 'sus4'].includes(type) : type === '5') continue
     const t = new Float64Array(12); INTERVALS[type].forEach((i, k) => (t[i] = [1, 0.8, 0.8, 0.6][k]))
-    const score = 0.4 * dot(raw, s.t) + 0.6 * dot(clean, unit(t)) - (type.startsWith('sus') ? 0.07 : s.pen)
+    const score = TUNE.rawMix * dot(raw, s.t) + (1 - TUNE.rawMix) * dot(clean, unit(t)) - (type.startsWith('sus') ? 0.07 : s.pen)
     if (score > best) { best = score; q = type }
   }
   return q
@@ -188,12 +190,13 @@ export function trackBeats(x: Float32Array) {
 
 const MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
 const MIN = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
-export function findKey(chroma: ArrayLike<number>): Key {
+/** Notes give the scale. `rest` (share of time each chord root is held) decides which note is home. */
+export function findKey(chroma: ArrayLike<number>, rest: { maj: number[]; min: number[] } = { maj: Array(12).fill(0), min: Array(12).fill(0) }): Key {
   const centre = (v: ArrayLike<number>) => { const a = Array.from(v), m = a.reduce((x, y) => x + y) / 12; return unit(a.map(x => x - m)) }
   const c = centre(chroma)
   let best = -2, key: Key = { root: 0, minor: false }
   for (let r = 0; r < 12; r++) for (const minor of [false, true]) {
-    const p = centre(Array.from({ length: 12 }, (_, i) => (minor ? MIN : MAJ)[mod(i - r)])), s = dot(c, p)
+    const p = centre(Array.from({ length: 12 }, (_, i) => (minor ? MIN : MAJ)[mod(i - r)])), s = dot(c, p) + 0.5 * (minor ? rest.min : rest.maj)[r]
     if (s > best) { best = s; key = { root: r, minor } }
   }
   return key
@@ -247,17 +250,17 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
     for (let k = 0; k < 12; k++) total[k] += v[k]
     return v
   })
-  const key = findKey(total)
+  const rough = findKey(total)
   // Viterbi: best chord path, where each change must be worth it. Changes that fit the key are cheaper.
-  const scale = key.minor ? [0, 2, 3, 5, 7, 8, 10, 11] : [0, 2, 4, 5, 7, 9, 11]
-  const bonus = STATES.map(s => INTERVALS[s.chord!.q].every(i => scale.includes(mod(s.root + i - key.root))) ? 0.03 : 0)
-  const S = STATES.length, CHANGE = 0.11, back: Int16Array[] = [], silent = perBeat.map(v => Math.max(...v) < 1e-6)
+  const scale = rough.minor ? [0, 2, 3, 5, 7, 8, 10, 11] : [0, 2, 4, 5, 7, 9, 11]
+  const bonus = STATES.map(s => INTERVALS[s.chord!.q].every(i => scale.includes(mod(s.root + i - rough.root))) ? 0.03 : 0)
+  const S = STATES.length, back: Int16Array[] = [], silent = perBeat.map(v => Math.max(...v) < 1e-6)
   const obs = perBeat.map(v => scoreChords(v))
   let prev = new Float64Array(S)
   obs.forEach(o => {
     let bi = 0; for (let s = 1; s < S; s++) if (prev[s] > prev[bi]) bi = s
     const cur = new Float64Array(S), b = new Int16Array(S)
-    for (let s = 0; s < S; s++) { const jump = prev[bi] - CHANGE; b[s] = prev[s] >= jump ? s : bi; cur[s] = Math.max(prev[s], jump) + o[s] + bonus[s] }
+    for (let s = 0; s < S; s++) { const jump = prev[bi] - TUNE.change; b[s] = prev[s] >= jump ? s : bi; cur[s] = Math.max(prev[s], jump) + o[s] + bonus[s] }
     back.push(b); prev = cur
   })
   let s = prev.indexOf(Math.max(...prev))
@@ -281,9 +284,18 @@ export function analyze(x: Float32Array, progress: (p: number, step: string) => 
   const size = (v: Float64Array) => v.reduce((t, x) => t + x, 0) || 1
   const pooled = pool.map(v => { const t = size(v); return v.map(x => x / t) })
   for (const g of segs) {
-    const t = size(g.v), c = { root: g.root, q: refineQuality(g.root, g.v.map((x, k) => x / t + 0.7 * pooled[g.root][k])) }
+    const t = size(g.v), c = { root: g.root, q: refineQuality(g.root, g.v.map((x, k) => x / t + TUNE.pool * pooled[g.root][k])) }
     for (let i = g.a; i < g.z; i++) chords[i] = c
   }
+  const rest = { maj: new Array<number>(12).fill(0), min: new Array<number>(12).fill(0) }
+  for (const c of chords) if (c) {
+    if (c.q !== 'm' && c.q !== 'm7' && c.q !== 'dim') rest.maj[c.root] += 1 / chords.length
+    if (['m', 'm7', '5', 'sus2', 'sus4'].includes(c.q)) rest.min[c.root] += 1 / chords.length
+  }
+  // Songs usually open on their home chord. It settles close calls such as D major against B minor.
+  const first = chords.find(Boolean)
+  if (first) { if (rest.min[first.root] >= rest.maj[first.root]) rest.min[first.root] += 0.2; else rest.maj[first.root] += 0.2 }
+  const key = findKey(total, rest)
   const confidence = path.map((p, i) => {
     if (silent[i]) return 1
     // Margin over the best chord with a different root: that is the mistake that would sound wrong.

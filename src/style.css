@@ -3,7 +3,7 @@
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 'Bricolage Grotesque Variable',system-ui,sans-serif}
 #app{max-width:620px;margin:0 auto;padding:calc(12px + var(--safe-area-inset-top,env(safe-area-inset-top))) 16px calc(32px + var(--safe-area-inset-bottom,env(safe-area-inset-bottom)))}
-h1{font-size:30px;line-height:1.12;font-weight:700;letter-spacing:-.02em;text-wrap:balance}h2{font-size:19px;font-weight:650;margin:28px 0 10px}
+h1{font-size:30px;line-height:1.12;font-weight:700;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}h2{font-size:19px;font-weight:650;margin:28px 0 10px}
 p{color:var(--dim)}a{color:inherit;text-decoration:none}
 button,.btn,input,select{font:inherit;color:var(--ink);min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:0 16px}
 button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:600;cursor:pointer;text-align:center}

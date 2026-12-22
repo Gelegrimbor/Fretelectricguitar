@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { checkStrum, detectPitch, RATE } from '../src/dsp'
 import { toTab, TUNINGS } from '../src/tab'
-import { type Chord, INTERVALS, OPEN, QUALITIES, bestCapo, mod, shapes } from '../src/theory'
+import { type Chord, INTERVALS, OPEN, QUALITIES, bestCapo, mod, nameFromFile, shapes } from '../src/theory'
 import { render } from './synth'
 
 describe('chord shapes', () => {
@@ -32,3 +32,8 @@ describe('tab', () => {
   })
   it('copes with nothing playable', () => { expect(toTab([], OPEN)).toEqual([]); expect(toTab([note(0, 30)], OPEN)).toEqual([]) })
 })
+
+it.each([
+  ['ba42f97f-Chris_Christodoulou_-_The_Rain_Previously_Known_as_Purple.mp3', 'Chris Christodoulou', 'The Rain Previously Known as Purple'],
+  ['03 Some Band - A - B.flac', 'Some Band', 'A - B'], ['Riff idea.m4a', '', 'Riff idea'],
+])('reads %s', (f, artist, title) => expect(nameFromFile(f)).toEqual({ artist, title }))

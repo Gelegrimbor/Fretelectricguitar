@@ -14,7 +14,8 @@ function pluck(out: Float32Array, at: number, midi: number, len: number, gain: n
   }
 }
 export type Opts = { bpm: number; drums?: boolean; bass?: boolean; melody?: boolean; distort?: boolean; detune?: number; strum?: boolean }
-export function render(beatChords: Chord[], o: Opts) {
+export function render(beatChords: Chord[], o: Opts, noise = 7) {
+  seed = noise * 7919 + 1
   const p = 60 / o.bpm, x = new Float32Array(Math.ceil((beatChords.length * p + 0.5) * RATE)), g = new Float32Array(x.length), t = o.detune ?? 0
   beatChords.forEach((c, i) => {
     const at = Math.floor((0.1 + i * p) * RATE), len = Math.floor(p * 1.1 * RATE)

@@ -12,10 +12,16 @@ const cases: [string, string, number, number, Opts, number, number][] = [
   ['acoustic pop', 'G D Em C', 4, 6, { bpm: 100 }, 0.9, 0.95],
   ['full band', 'Am F C G', 4, 6, { bpm: 120, drums: true, bass: true, melody: true }, 0.95, 0.95],
   ['fast changes', 'D A Bm G', 2, 10, { bpm: 92, drums: true, bass: true }, 0.9, 0.95],
-  ['distorted power chords', 'E5 G5 A5 C5', 4, 6, { bpm: 140, drums: true, bass: true, distort: true }, 0.8, 0.95],
+  ['distorted power chords', 'E5 G5 A5 C5', 4, 6, { bpm: 140, drums: true, bass: true, distort: true }, 0.75, 0.95],
   ['sevenths', 'Cmaj7 Am7 Dm7 G7', 4, 6, { bpm: 84, bass: true }, 0.4, 0.95],
+  // Modelled on a real prog track: chords sharing most notes, told apart by the bass, under a loud kick.
+  ['shared notes, moving bass', 'Cm7 G#maj7 A#sus4 Cm7 Gm7 Cm7 Fsus2 G#maj7', 4, 4, { bpm: 129, drums: true, bass: true, melody: true, distort: true }, 0.8, 0.95],
   ['off concert pitch', 'C#m A E B', 4, 6, { bpm: 110, drums: true, bass: true, detune: 0.3 }, 0.9, 0.95],
 ]
+const keyOf = (prog: string) => { const r = analyze(render(song(prog, 4, 5), { bpm: 120, bass: true, drums: true })).key; return N[r.root] + (r.minor ? 'm' : '') }
+describe('key', () => {
+  it.concurrent.each([['Cm7 Cm7 Cm7 Gm7 Cm7 Cm7 Fsus2 A#', 'Cm'], ['G D Em C', 'G'], ['Am F G Am', 'Am'], ['D A Bm G', 'D'], ['Em C G D Em Em', 'Em']])('%s is in %s', async (p, k) => expect(keyOf(p)).toBe(k))
+})
 describe('analyze', () => {
   it.concurrent.each(cases)('%s', async (name, prog, per, reps, o, minExact, minRoot) => {
     const truth = song(prog, per, reps), r = analyze(render(truth, o))

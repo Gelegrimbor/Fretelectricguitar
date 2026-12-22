@@ -8,7 +8,7 @@ import { transcribe } from './riff'
 import { type Hit, fetchAudio, searchSongs } from './search'
 import { type Mode, type Song, allSongs, getSong, removeSong, saveSong } from './store'
 import { guessTuning, toTab, TUNINGS } from './tab'
-import { type Chord, type Quality, OPEN, QUALITIES, barre, chordId, chordLong, chordName, noteName, placementSteps, same, shapes, transpose, usesFlats } from './theory'
+import { type Chord, type Quality, OPEN, QUALITIES, barre, chordId, chordLong, chordName, nameFromFile, noteName, placementSteps, same, shapes, transpose, usesFlats } from './theory'
 
 const app = document.getElementById('app')!
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector<T>(s)!
@@ -45,7 +45,7 @@ function add() {
   <h2>Search by name</h2><p>Finds official 30-second previews. Good for a first look, not the full song.</p>
   <form id="f" class="row" style="margin-top:10px"><input id="q" class="grow" aria-label="Song and artist" placeholder="Song and artist" enterkeyhint="search"><button>Search</button></form><div id="hits"></div><div id="msg" role="status"></div>`)
   const msg = (h: string) => ($('#msg').innerHTML = `<div class="note err">${h}</div>`)
-  $<HTMLInputElement>('#file').onchange = e => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) void importSong(f, f.name.replace(/\.[^.]+$/, ''), '') }
+  $<HTMLInputElement>('#file').onchange = e => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) { const n = nameFromFile(f.name); void importSong(f, n.title, n.artist) } }
   let stop: Awaited<ReturnType<typeof recordMic>> | null = null, timer = 0, busy = false
   onLeave(() => { clearInterval(timer); if (stop) void stop(false) })
   $('#rec').onclick = async () => {
