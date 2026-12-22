@@ -11,11 +11,19 @@ A personal electric guitar teacher for Android. Give it a recording and it works
 - **Plays along** with the recording at 50% to 100% speed, same pitch, looping any part.
 - **Writes riff tabs** with a choice of tunings (standard, Eb, drop D, D, drop C, C).
 
+## How it listens
+
+1. **Beats and bars**: Beat This! (small).
+2. **Chords**: BTC transformer, combined with the note analysis in `src/dsp.ts`.
+3. **Riffs**: HTDemucs 6-stem pulls guitar, bass and other instruments apart for one part of the song, then Basic Pitch writes down the notes and `src/tab.ts` places them on the neck.
+
+On Android steps 1, 2 and the separation run natively (`ListenPlugin.java`, `Separator.java`). In a browser there is no separation, so riffs use the whole band.
+
 ## Known limits
 
-- `npm run bench` scores the detector on 36 random synthetic songs: root right about 99% of the time, major/minor/power about 94%, exact type about 77% (7th chords about 50%). Real recordings are harder. Dense prog tracks tend to collapse into one long chord.
-- Bars assume 4/4.
-- Riff tabs hear the whole band, so dense mixes add wrong notes.
+- Chords on real guitar recordings (GuitarSet, two players, 20 tracks): see `npm run bench:real`. Results differ a lot by player and style. Jazz voicings are hardest. Settings were tuned with these tracks in view, so expect somewhat lower on new songs.
+- Separation needs about 1.5 GB of free memory and a 64-bit phone. If memory is short, the app says so and uses the whole band.
+- Riff tabs contain wrong notes and awkward positions. They are a starting point, not a score.
 - Search by name gives a 30-second preview, not the full song.
 
 ## Build
@@ -24,6 +32,7 @@ A personal electric guitar teacher for Android. Give it a recording and it works
 npm ci
 npm test
 npm run dev     # in a browser
+npm run bench   # accuracy on synthetic songs
 npm run apk     # needs the Android SDK; output in android/app/build/outputs/apk/debug
 ```
 
@@ -35,7 +44,13 @@ Every push to `main` also builds an APK: Actions tab, latest run, `fretwise-apk`
 |---|---|---|
 | [spotify/basic-pitch-ts](https://github.com/spotify/basic-pitch-ts) | Note transcription for riffs | Apache-2.0 |
 | [tombatossals/chords-db](https://github.com/tombatossals/chords-db) | Chord fingerings (checked and filtered) | MIT |
+| [BTC-ISMIR19](https://github.com/jayg996/BTC-ISMIR19) | Chord model | MIT |
+| [Beat This!](https://github.com/CPJKU/beat_this) | Beat and bar model ([ONNX copy](https://huggingface.co/jenila-ai/beat-this-small0-onnx)) | MIT |
+| [Demucs](https://github.com/facebookresearch/demucs) | Instrument separation ([ONNX copy](https://huggingface.co/StemSplitio/htdemucs-6s-onnx)) | MIT |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Runs the models | MIT |
 | [Capacitor](https://github.com/ionic-team/capacitor) | Android app shell | MIT |
 | [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) | Typeface | OFL-1.1 |
 
-The chord detector in `src/dsp.ts` is original code based on published methods: NNLS chroma (Mauch and Dixon), beat tracking by dynamic programming (Ellis), Viterbi smoothing.
+`models/split.onnx` was made from the separator with the scripts in `scripts/models`, run in number order. [GuitarSet](https://guitarset.weebly.com) (CC BY 4.0) was used for testing and is not included.
+
+The note analysis in `src/dsp.ts` is original code based on published methods: NNLS chroma (Mauch and Dixon), beat tracking by dynamic programming (Ellis), Viterbi smoothing.

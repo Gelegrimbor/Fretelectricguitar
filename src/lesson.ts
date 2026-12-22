@@ -34,7 +34,7 @@ export function plan(s: Song, name: (c: Chord) => string): Stage[] {
   const byEase = [...core].sort((a, b) => difficulty(a.chord) - difficulty(b.chord) || b.beats - a.beats)
   const parts = new Map<string, number>(); s.analysis.sections.forEach((x, i) => { if (!parts.has(x.label)) parts.set(x.label, i) })
   return [
-    { title: 'Get ready', steps: [{ id: 'tune', kind: 'tune', title: 'Tune your guitar', why: 'Nothing sounds right until this is right', href: '#/tuner' }] },
+    { title: 'Get ready', steps: [{ id: 'tune', kind: 'tune', title: 'Tune your guitar', why: 'Nothing sounds right until this is right', href: `${base}/tune` }] },
     { title: 'Learn the shapes', steps: byEase.map(c => ({ id: 'c:' + chordId(c.chord), kind: 'chord', chord: c.chord, title: name(c.chord), why: `${['', 'Easy', 'Easy', 'Medium', 'Hard', 'Hard'][difficulty(c.chord)]}. Used for ${c.beats} beats`, href: `${base}/chord/${encodeURIComponent(chordId(c.chord))}` })) },
     { title: 'Switch between them', steps: [...pairs.values()].sort((a, b) => b.n - a.n).slice(0, 5).map(p => ({ id: `x:${chordId(p.a)}|${chordId(p.b)}`, kind: 'change', title: `${name(p.a)} to ${name(p.b)}`, why: `Happens ${p.n} time${p.n > 1 ? 's' : ''} in the song`, href: `${base}/change/${encodeURIComponent(chordId(p.a))}/${encodeURIComponent(chordId(p.b))}` })) },
     { title: 'Get the rhythm', steps: [{ id: 'strum', kind: 'strum', title: 'Pick in time', why: 'Down-picking and palm muting, slow to song speed', href: `${base}/strum` }] },

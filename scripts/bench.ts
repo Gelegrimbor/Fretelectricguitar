@@ -1,9 +1,11 @@
 /** Scores detector settings over random songs. Run: npm run bench -- '{"change":0.15}' '{"bare":0.4}' */
 import { analyze, TUNE } from '../src/dsp'
 import { type Chord, type Quality, same, simplify } from '../src/theory'
+import { beatProbs, chordProbs } from '../src/neural'
 import { render } from '../test/synth'
+import { run } from './node-run'
 
-const COUNT = 36
+const COUNT = 24
 function songs() {
   let s = 12345
   const rnd = () => ((s = (s * 48271) % 2147483647) / 2147483647), pick = <T>(a: T[]) => a[Math.floor(rnd() * a.length)]
@@ -16,13 +18,14 @@ function songs() {
     return { style, beats, seed: n + 1, o: { bpm: 80 + Math.floor(rnd() * 70), drums: rnd() < 0.8, bass: rnd() < 0.85, melody: rnd() < 0.6, distort: style === 'rock' || rnd() < 0.25, detune: rnd() < 0.3 ? rnd() * 0.6 - 0.3 : 0 } }
   })
 }
-const set = songs().map(s => ({ ...s, x: render(s.beats, s.o, s.seed) })), base = { ...TUNE }
+const base = { ...TUNE }, set = []
+for (const s of songs()) { const x = render(s.beats, s.o, s.seed); set.push({ ...s, x, p: await chordProbs(x, run), b: await beatProbs(x, run) }) }
 const args = process.argv.slice(2)
 for (const a of args.length ? args : ['{}']) {
   Object.assign(TUNE, base, JSON.parse(a))
   const t: Record<string, number[]> = {}
   for (const s of set) {
-    const r = analyze(s.x)
+    const r = analyze(s.x, undefined, s.p, s.b)
     s.beats.forEach((c, i) => {
       const at = 0.1 + (i + 0.5) * 60 / s.o.bpm; let k = r.beats.findIndex(b => b > at); k = (k < 0 ? r.beats.length : k) - 1
       const g = r.chords[Math.max(0, k)], v = [g?.root === c!.root, same(simplify(g), simplify(c)), same(g, c)]
